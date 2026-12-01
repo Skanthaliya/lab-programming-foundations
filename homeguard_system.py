@@ -1,7 +1,6 @@
 """
-Sarthak
 HomeGuard Security System Simulator
-Sarthak
+Author: Sarthak Kanthaliya
 Description: A smart home monitoring system that processes sensor readings
              and triggers alerts for security, safety, and comfort issues.
 """
@@ -100,7 +99,7 @@ def is_abnormal_reading(sensor, reading_value):
         low_threshold = sensor["threshold"] if sensor.get("threshold") is not None else 35
         return reading_value < low_threshold or reading_value > 95
     elif sensor_type == "motion":
-        return reading_value == True
+        return bool(reading_value)
     elif sensor_type == "door":
         return reading_value == "OPEN"
     elif sensor_type == "smoke":
@@ -121,10 +120,13 @@ def should_trigger_security_alert(sensor, reading_value, system_mode):
     Returns:
     - True if a security alert should be triggered, False otherwise
     """
+    if system_mode not in HOME_MODES:
+        return False
+
     sensor_type = sensor["type"]
 
     if system_mode == "AWAY":
-        if sensor_type == "motion" and reading_value == True:
+        if sensor_type == "motion" and reading_value:
             return True
         if sensor_type == "door" and reading_value == "OPEN":
             return True
@@ -163,6 +165,53 @@ def generate_reading(sensor):
     return None
 
 
+def check_security_alerts(sensor, reading_value, system_mode, timestamp):
+    """Checks for security alerts based on sensor reading and system mode."""
+    if not should_trigger_security_alert(sensor, reading_value, system_mode):
+        return []
+
+    location = sensor["location"]
+    if sensor["type"] == "motion":
+        msg = f"SECURITY: Motion detected in {location} while in {system_mode} mode!"
+    else:
+        msg = f"SECURITY: {location} opened while in {system_mode} mode!"
+    return [create_alert("HIGH", msg, sensor["id"], timestamp)]
+
+
+def check_safety_alerts(sensor, reading_value, timestamp):
+    """Checks for safety hazards such as extreme temperatures or smoke."""
+    sensor_type = sensor["type"]
+    location = sensor["location"]
+    sensor_id = sensor["id"]
+
+    if sensor_type == "temperature":
+        low_threshold = sensor["threshold"] if sensor.get("threshold") is not None else 35
+        if reading_value < low_threshold:
+            msg = f"SAFETY: {location} temperature is {reading_value}°F (frozen pipe risk)!"
+            return [create_alert("CRITICAL", msg, sensor_id, timestamp)]
+        if reading_value > 95:
+            msg = f"SAFETY: {location} temperature is {reading_value}°F (equipment failure risk)!"
+            return [create_alert("CRITICAL", msg, sensor_id, timestamp)]
+    elif sensor_type == "smoke" and reading_value == "DETECTED":
+        msg = f"SAFETY: Smoke detected in {location} (fire risk)!"
+        return [create_alert("CRITICAL", msg, sensor_id, timestamp)]
+
+    return []
+
+
+def check_comfort_alerts(sensor, reading_value, system_mode, timestamp):
+    """Checks for comfort temperature notifications when in HOME mode."""
+    if system_mode != "HOME" or sensor["type"] != "temperature":
+        return []
+
+    low_threshold = sensor["threshold"] if sensor.get("threshold") is not None else 35
+    if low_threshold <= reading_value <= 95 and (reading_value < 65 or reading_value > 75):
+        msg = f"COMFORT: {sensor['location']} temperature is {reading_value}°F (outside 65-75°F comfort range)."
+        return [create_alert("LOW", msg, sensor["id"], timestamp)]
+
+    return []
+
+
 def process_reading(sensor, reading_value, system_mode):
     """
     Processes a sensor reading and determines if alerts are needed.
@@ -175,38 +224,11 @@ def process_reading(sensor, reading_value, system_mode):
     Returns:
     - A list of alerts (empty if no alerts needed)
     """
-    alerts = []
     timestamp = datetime.now().strftime("%H:%M:%S")
-    sensor_id = sensor["id"]
-    location = sensor["location"]
-    sensor_type = sensor["type"]
-
-    # 1. Security alerts (motion/door in AWAY mode, door in SLEEP mode)
-    if should_trigger_security_alert(sensor, reading_value, system_mode):
-        if sensor_type == "motion":
-            msg = f"SECURITY: Motion detected in {location} while in {system_mode} mode!"
-        else:
-            msg = f"SECURITY: {location} opened while in {system_mode} mode!"
-        alerts.append(create_alert("HIGH", msg, sensor_id, timestamp))
-
-    # 2. Safety alerts (temperature extremes and smoke, active in all modes)
-    if sensor_type == "temperature":
-        low_threshold = sensor["threshold"] if sensor.get("threshold") is not None else 35
-        if reading_value < low_threshold:
-            msg = f"SAFETY: {location} temperature is {reading_value}°F (frozen pipe risk)!"
-            alerts.append(create_alert("CRITICAL", msg, sensor_id, timestamp))
-        elif reading_value > 95:
-            msg = f"SAFETY: {location} temperature is {reading_value}°F (equipment failure risk)!"
-            alerts.append(create_alert("CRITICAL", msg, sensor_id, timestamp))
-        # 3. Comfort notifications (only in HOME mode, when not already a safety extreme)
-        elif system_mode == "HOME" and (reading_value < 65 or reading_value > 75):
-            msg = f"COMFORT: {location} temperature is {reading_value}°F (outside 65-75°F comfort range)."
-            alerts.append(create_alert("LOW", msg, sensor_id, timestamp))
-
-    elif sensor_type == "smoke" and reading_value == "DETECTED":
-        msg = f"SAFETY: Smoke detected in {location} (fire risk)!"
-        alerts.append(create_alert("CRITICAL", msg, sensor_id, timestamp))
-
+    alerts = []
+    alerts.extend(check_security_alerts(sensor, reading_value, system_mode, timestamp))
+    alerts.extend(check_safety_alerts(sensor, reading_value, timestamp))
+    alerts.extend(check_comfort_alerts(sensor, reading_value, system_mode, timestamp))
     return alerts
 
 
@@ -282,7 +304,7 @@ class Sensor:
         Returns:
         - The reading value
         """
-        self.current_value = generate_reading(self.to_dict())
+        self.current_value = generate_reading({"type": self.type})
         return self.current_value
 
     def isAbnormal(self):
@@ -293,6 +315,20 @@ class Sensor:
         - True if the reading is abnormal, False otherwise
         """
         return is_abnormal_reading(self.to_dict(), self.current_value)
+
+    def format_reading(self):
+        """Returns a formatted display line for the current sensor reading."""
+        if self.type == "temperature":
+            status = "Normal" if 65 <= self.current_value <= 75 else "Abnormal"
+            return f"[READING] {self.location} Temperature: {self.current_value}°F ({status})"
+        if self.type == "motion":
+            status = "DETECTED" if self.current_value else "No activity"
+            return f"[READING] {self.location} Motion: {status}"
+        if self.type == "door":
+            return f"[READING] {self.location}: {self.current_value}"
+        if self.type == "smoke":
+            return f"[READING] {self.location} Smoke: {self.current_value}"
+        return f"[READING] {self.location}: {self.current_value}"
 
     def reset(self):
         """
@@ -311,15 +347,50 @@ class Sensor:
 # =============================================================================
 # Step 6: Main Simulation Loop
 # =============================================================================
-def run_simulation(duration_minutes=5, system_mode="AWAY", delay=0.5):
+def check_combined_alerts(triggered_security_ids, smoke_detected, high_temp_detected, current_time):
+    """Checks for multi-sensor patterns like break-ins or combined fire hazards."""
+    combined_alerts = []
+
+    # Multiple distinct security sensors triggered in the same minute
+    if len(triggered_security_ids) >= 2:
+        sensors_list = ", ".join(sorted(triggered_security_ids))
+        combined_alerts.append(
+            create_alert(
+                "CRITICAL",
+                f"SECURITY: Multiple sensors triggered simultaneously ({sensors_list}) - possible break-in!",
+                "SYSTEM",
+                current_time,
+            )
+        )
+
+    # Smoke combined with high temperature indicates an active fire hazard
+    if smoke_detected and high_temp_detected:
+        combined_alerts.append(
+            create_alert(
+                "CRITICAL",
+                "EMERGENCY: Smoke detected alongside high temperature (>95°F) - active fire hazard!",
+                "SYSTEM",
+                current_time,
+            )
+        )
+
+    return combined_alerts
+
+
+def run_simulation(duration_minutes=5, system_mode=None, delay=0.5):
     """
     Runs the HomeGuard security system simulation.
 
     Parameters:
     - duration_minutes: How long to run the simulation (default: 5 minutes)
-    - system_mode: System mode (HOME, AWAY, SLEEP)
+    - system_mode: System mode (HOME, AWAY, SLEEP); defaults to current_mode
     - delay: Seconds to pause between simulated minutes (default: 0.5)
     """
+    if system_mode is None:
+        system_mode = current_mode
+    if system_mode not in HOME_MODES:
+        raise ValueError(f"Invalid system mode: {system_mode}. Must be one of {HOME_MODES}")
+
     print("=" * 50)
     print("=== HomeGuard Security System ===")
     print("=" * 50)
@@ -341,34 +412,31 @@ def run_simulation(duration_minutes=5, system_mode="AWAY", delay=0.5):
         current_time = datetime.now().strftime("%H:%M:%S")
         print(f"\nTime: {current_time}")
 
-        security_triggers_this_minute = 0
+        triggered_security_ids = set()
+        smoke_detected = False
+        high_temp_detected = False
 
         # Read all sensors
         for sensor in sim_sensors:
             reading = sensor.read()
+            print(sensor.format_reading())
 
-            # Display the reading
-            if sensor.type == "temperature":
-                status = "Normal" if 65 <= reading <= 75 else "Abnormal"
-                print(f"[READING] {sensor.location} Temperature: {reading}°F ({status})")
-            elif sensor.type == "motion":
-                status = "DETECTED" if reading else "No activity"
-                print(f"[READING] {sensor.location} Motion: {status}")
-            elif sensor.type == "door":
-                print(f"[READING] {sensor.location}: {reading}")
+            if sensor.type == "door":
                 if reading == "OPEN":
                     door_open_minutes[sensor.id] = door_open_minutes.get(sensor.id, 0) + 1
                 else:
                     door_open_minutes[sensor.id] = 0
-            elif sensor.type == "smoke":
-                print(f"[READING] {sensor.location} Smoke: {reading}")
+            elif sensor.type == "smoke" and reading == "DETECTED":
+                smoke_detected = True
+            elif sensor.type == "temperature" and reading > 95:
+                high_temp_detected = True
 
             # Process the reading and trigger alerts if needed
             sensor_dict = sensor.to_dict()
             alerts = process_reading(sensor_dict, reading, system_mode)
 
             if should_trigger_security_alert(sensor_dict, reading, system_mode):
-                security_triggers_this_minute += 1
+                triggered_security_ids.add(sensor.id)
 
             # Trigger all alerts
             for alert in alerts:
@@ -386,15 +454,12 @@ def run_simulation(duration_minutes=5, system_mode="AWAY", delay=0.5):
                 )
                 trigger_alert(pattern_alert)
 
-        # Check multiple security sensors triggered simultaneously
-        if security_triggers_this_minute >= 2:
-            breakin_alert = create_alert(
-                "CRITICAL",
-                "SECURITY: Multiple sensors triggered simultaneously - possible break-in!",
-                "SYSTEM",
-                current_time,
-            )
-            trigger_alert(breakin_alert)
+        # Check interconnected multi-sensor alerts
+        combined_alerts = check_combined_alerts(
+            triggered_security_ids, smoke_detected, high_temp_detected, current_time
+        )
+        for alert in combined_alerts:
+            trigger_alert(alert)
             log_event("Sending emergency alert to homeowner and monitoring center...", current_time)
 
         if delay > 0 and minute < duration_minutes - 1:
@@ -407,4 +472,4 @@ def run_simulation(duration_minutes=5, system_mode="AWAY", delay=0.5):
 
 # Main execution
 if __name__ == "__main__":
-    run_simulation(duration_minutes=3, system_mode="AWAY")
+    run_simulation(duration_minutes=3, system_mode=current_mode)
